@@ -2,15 +2,19 @@
 
 > Paste an Instagram profile link. Get the **whole profile**: posts, reels,
 > stories, highlights, tagged posts, profile picture and metadata — in one
-> command, organized in folders.
+> command (or in your browser), organized in folders.
 
-**iggrab** is a friendly CLI wrapper around the battle-tested
+[![Deploy website](https://github.com/your-github-username/iggrab/actions/workflows/pages.yml/badge.svg)](https://github.com/your-github-username/iggrab/actions/workflows/pages.yml)
+**🌐 Website: https://your-github-username.github.io/iggrab/**
+
+**iggrab** is a friendly wrapper around the battle-tested
 [instaloader](https://instaloader.github.io/) library. No flags to memorize:
 the default is *everything*. Log in once, then archive any profile — your
 own archive is the primary use case.
 
 ```bash
 iggrab https://www.instagram.com/your_username/
+iggrab web                    # same thing, but in the browser
 ```
 
 That's it. Every item lands under `downloads/<username>/`, in this layout:
@@ -40,6 +44,8 @@ distills that into one command with sane defaults:
 
 - **Paste-and-go**: accepts full URLs, `instagram.com/user/reels/` tab links,
   `@handles`, and bare usernames.
+- **Browser UI too**: `iggrab web` gives the same power in a local web page —
+  paste a link, watch live progress, browse and download the files.
 - **One-time login**: `iggrab login` stores a reusable session file, so
   private-profile and story downloads work without re-typing passwords
   (2FA supported).
@@ -116,6 +122,46 @@ iggrab whoami     # which account the stored session belongs to
 iggrab logout     # delete the session file
 ```
 
+## Browser UI: `iggrab web`
+
+Prefer clicking over typing? The same engine has a local web interface:
+
+```bash
+iggrab web
+# iggrab 0.2.0 web UI → http://127.0.0.1:8820/?token=…
+```
+
+The terminal prints a URL with a token; open it and your browser lands on
+the UI (the token is remembered, so later visits to `http://127.0.0.1:8820`
+work too). The page has three cards:
+
+1. **Paste a link** — any profile URL/handle plus chips to deselect sections
+   (want everything but stories? tap the `stories` chip off). Press
+   *Download everything* and a live log streams instaloader's progress into
+   the page; a per-section results table appears at the end.
+2. **Instagram login** — username, password and (if asked) the 2FA code,
+   stored into the same session file the CLI uses. Log out with one click.
+3. **Downloaded profiles** — everything on disk under the output dir: click a
+   profile to browse its files section by section, grab single files, or
+   download the whole profile as a ZIP.
+
+Useful flags:
+
+```bash
+iggrab web --out ~/ig-backup        # download into another directory
+iggrab web --web-port 9000          # different port (default 8820)
+iggrab web --web-no-browser         # don't auto-open the browser
+```
+
+Notes:
+
+- The server binds to **127.0.0.1 only** — nothing on your network can reach
+  it. Keep it that way; the app can read your downloads and session file.
+- The web UI and the CLI are interchangeable: log in via one, download via
+  the other, same session file, same folders, same resume behavior.
+- One download runs at a time (Instagram rate limits); a second click while
+  one is running gets a gentle "already running" message.
+
 ## Where things go
 
 | Content           | Path                                       |
@@ -149,15 +195,37 @@ a `429`-style refusal, wait a few minutes, then run the same command again —
 resumability picks up where it left off. iggrab passes instaloader's default
 rate controller through, which already spaces requests sensibly.
 
+## Project website (GitHub Pages)
+
+The repo ships a landing page in [`docs/`](docs/) and a workflow
+(`.github/workflows/pages.yml`) that publishes it to GitHub Pages on every
+push to `main`. After you push this repo to **your** GitHub account:
+
+1. Repo → **Settings → Pages** → *Build and deployment → Source*:
+   **GitHub Actions** (the `pages.yml` workflow appears as the provider).
+2. Open **https://`<your-github-username>`.github.io/iggrab/** — live link,
+   right beside the repo.
+3. Replace the `your-github-username` placeholders in `README.md`
+   (badge + website URL) and `docs/index.html` (GitHub buttons/links) with
+   your actual username — they are marked with `your-github-username`.
+
+The site shows the paste-a-link widget (browser-side link validation with
+the engine's exact rules), what iggrab downloads, install instructions for
+both the CLI and the local web UI, and screenshots of both. Note the widget
+*validates* links only: Instagram's API sends no CORS headers, so no
+remote web page — GitHub Pages included — can download profile data
+directly; the downloading happens locally in `iggrab` / `iggrab web`.
+
 ### Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| `Redirected to login page` / `LoginRequiredException` | Instagram now requires a login for most profile scraping — run `iggrab login <username>` first |
+| `Redirected to login page` / `LoginRequiredException` | Instagram now requires a login for most profile scraping — run `iggrab login <username>` first (or card 2 in the web UI) |
 | `ProfileNotExistsException` | Wrong username/link — check the profile exists |
 | `PrivateProfileNotFollowedException` | Log in with an account that follows them |
 | 429 / rate limits | Wait a few minutes, re-run same command |
 | Missing stories | Stories are only visible logged-in |
+| Web UI says "unauthorized" | Open the token-URL the terminal printed once; the cookie is stored afterwards |
 
 > **Note on anonymous downloads:** Instagram has been progressively locking
 > profile content behind a login. Expect most downloads to require a stored
@@ -188,6 +256,7 @@ ruff check .    # lint
 
 - [instaloader](https://instaloader.github.io/) — the engine doing the actual
   downloading; iggrab is a UX-focused wrapper around it.
+- [Flask](https://flask.palletsprojects.com/) — the local web UI server.
 - [rich](https://rich.readthedocs.io/) — console output.
 
 ## License

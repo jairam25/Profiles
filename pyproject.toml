@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "iggrab"
-version = "0.1.0"
-description = "Paste an Instagram profile link, download the whole profile — posts, reels, stories, highlights and more."
+version = "0.2.1"
+description = "Paste an Instagram profile link, download the whole profile — posts, reels, stories, highlights and more. CLI or browser UI."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -26,6 +26,7 @@ classifiers = [
 ]
 dependencies = [
     "instaloader>=4.14",
+    "flask>=3.0",
     "rich>=13",
 ]
 
@@ -44,6 +45,9 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+iggrab = ["webui.html"]
 
 [tool.ruff]
 line-length = 100
