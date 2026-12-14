@@ -1,3 +1,4 @@
+import itertools
 import re
 import time
 from urllib.parse import urlparse
@@ -10,6 +11,8 @@ app = Flask(__name__)
 
 RESERVED_PATHS = {"p", "reel", "reels", "stories", "explore", "accounts", "tv"}
 ALLOWED_MEDIA_DOMAINS = ("cdninstagram.com", "fbcdn.net", "instagram.com")
+BATCH_ITEMS = 10
+BATCH_MAX_SECONDS = 12.0
 
 
 class RateLimitWait(Exception):
@@ -20,7 +23,7 @@ class RateLimitWait(Exception):
 
 class FastFailRateController(instaloader.RateController):
     def sleep(self, secs: float) -> None:
-        if secs > 5:
+        if secs > 4:
             raise RateLimitWait(secs)
         time.sleep(secs)
 
@@ -30,82 +33,86 @@ HTML_PAGE = """<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>iggrab — Continuous Chrome Downloader</title>
+  <title>iggrab — Unlimited Posts & Reels Downloader</title>
   <style>
     * { box-sizing: border-box; }
     body { font-family: system-ui, -apple-system, sans-serif; background: #0f1117; color: #f3f4f6; margin: 0; padding: 2rem 1rem; display: flex; justify-content: center; }
-    .card { width: 100%; max-width: 640px; background: #181b23; border: 1px solid #2b3040; border-radius: 14px; padding: 1.75rem; }
-    h1 { margin: 0 0 0.4rem; font-size: 1.6rem; }
+    .card { width: 100%; max-width: 660px; background: #181b23; border: 1px solid #2b3040; border-radius: 14px; padding: 1.75rem; }
+    h1 { margin: 0 0 0.35rem; font-size: 1.6rem; }
     p.sub { color: #9ca3af; margin: 0 0 1.25rem; font-size: 0.94rem; }
     label { display: block; font-size: 0.9rem; margin-bottom: 0.35rem; color: #d1d5db; }
-    input[type="text"], input[type="number"] { width: 100%; padding: 0.72rem; border-radius: 8px; border: 1px solid #374151; background: #0f1117; color: #fff; font-size: 0.98rem; margin-bottom: 0.95rem; }
-    .checks { display: flex; flex-wrap: wrap; gap: 0.9rem; margin-bottom: 1rem; }
+    input[type="text"] { width: 100%; padding: 0.75rem; border-radius: 8px; border: 1px solid #374151; background: #0f1117; color: #fff; font-size: 0.98rem; margin-bottom: 1rem; }
+    .checks { display: flex; flex-wrap: wrap; gap: 0.95rem; margin-bottom: 1rem; }
     .checks label { display: flex; align-items: center; gap: 0.4rem; margin: 0; cursor: pointer; }
-    .row { display: flex; gap: 0.65rem; flex-wrap: wrap; margin-bottom: 0.9rem; }
-    button { padding: 0.78rem 1.1rem; border: none; border-radius: 8px; font-size: 0.96rem; font-weight: 600; cursor: pointer; }
+    .row { display: flex; gap: 0.65rem; flex-wrap: wrap; margin-bottom: 0.85rem; }
+    button { padding: 0.78rem 1.05rem; border: none; border-radius: 8px; font-size: 0.95rem; font-weight: 600; cursor: pointer; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     .btn-primary { background: #ec4899; color: #fff; flex: 1; }
     .btn-primary:hover:not(:disabled) { background: #db2777; }
+    .btn-resume { background: #059669; color: #fff; width: 100%; margin-bottom: 0.85rem; display: none; }
+    .btn-resume:hover:not(:disabled) { background: #047857; }
     .btn-secondary { background: #262b38; color: #e5e7eb; border: 1px solid #3b4254; }
     .btn-secondary:hover:not(:disabled) { background: #313849; }
     .btn-danger { background: #991b1b; color: #fff; }
-    .folder-pill { font-size: 0.85rem; color: #a7f3d0; margin: -0.3rem 0 1rem; }
-    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5rem; margin: 1rem 0; }
+    .folder-pill { font-size: 0.85rem; color: #a7f3d0; margin: -0.25rem 0 0.95rem; }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5rem; margin: 0.9rem 0; }
     .stat { background: #0f1117; border: 1px solid #2b3040; border-radius: 8px; padding: 0.6rem; text-align: center; }
-    .stat strong { display: block; font-size: 1.15rem; color: #fff; }
+    .stat strong { display: block; font-size: 1.12rem; color: #fff; }
     .stat span { font-size: 0.76rem; color: #9ca3af; }
     .status-bar { background: #111827; border: 1px solid #374151; border-radius: 8px; padding: 0.75rem; font-size: 0.9rem; margin-bottom: 0.8rem; color: #e5e7eb; }
-    .log { background: #0b0d12; border: 1px solid #252a36; border-radius: 8px; padding: 0.75rem; height: 220px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; line-height: 1.45; color: #cbd5e1; white-space: pre-wrap; }
+    .log { background: #0b0d12; border: 1px solid #252a36; border-radius: 8px; padding: 0.75rem; height: 240px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; line-height: 1.45; color: #cbd5e1; white-space: pre-wrap; }
     .note { color: #9ca3af; font-size: 0.8rem; margin-top: 0.9rem; line-height: 1.45; }
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>iggrab</h1>
-    <p class="sub">Downloads a full public Instagram profile continuously in small batches so Vercel never times out.</p>
+    <h1>iggrab — All Posts &amp; Reels</h1>
+    <p class="sub">No post limit and no total time limit. Keeps downloading automatically until the entire public profile is saved.</p>
 
     <label for="profileInput">Instagram profile URL or username</label>
     <input id="profileInput" type="text" placeholder="https://www.instagram.com/username/" />
 
-    <label for="batchSize">Posts per batch (8–12 recommended to stay fast)</label>
-    <input id="batchSize" type="number" min="3" max="20" value="10" />
-
     <div class="checks">
       <label><input id="optPic" type="checkbox" checked /> Profile picture</label>
-      <label><input id="optPosts" type="checkbox" checked /> Posts & Reels</label>
-      <label><input id="optVideos" type="checkbox" checked /> Include videos</label>
-      <label><input id="optCaptions" type="checkbox" /> Save captions (.txt)</label>
+      <label><input id="optPosts" type="checkbox" checked /> All Posts</label>
+      <label><input id="optReels" type="checkbox" checked /> All Reels</label>
+      <label><input id="optVideos" type="checkbox" checked /> Videos</label>
+      <label><input id="optCaptions" type="checkbox" /> Captions (.txt)</label>
     </div>
 
     <div class="row">
       <button id="pickFolderBtn" class="btn-secondary" type="button">Choose Download Folder</button>
-      <button id="startBtn" class="btn-primary" type="button">Start Continuous Download</button>
+      <button id="startBtn" class="btn-primary" type="button">Download Everything (Unlimited)</button>
     </div>
-    <div id="folderStatus" class="folder-pill">No folder picked yet — click "Choose Download Folder" to save directly to a Windows folder, or start to use Chrome Downloads.</div>
+    <button id="resumeSavedBtn" class="btn-resume" type="button">Resume Previous Download</button>
+    <div id="folderStatus" class="folder-pill">Pick a folder first (recommended) so files save straight into your folder and duplicates are skipped automatically.</div>
 
     <div class="row">
       <button id="pauseBtn" class="btn-secondary" type="button" disabled>Pause</button>
       <button id="stopBtn" class="btn-danger" type="button" disabled>Stop</button>
+      <button id="clearSavedBtn" class="btn-secondary" type="button">Reset Saved Progress</button>
     </div>
 
     <div class="stats">
       <div class="stat"><strong id="statSaved">0</strong><span>Saved</span></div>
       <div class="stat"><strong id="statSkipped">0</strong><span>Skipped</span></div>
       <div class="stat"><strong id="statPosts">0 / ?</strong><span>Posts</span></div>
-      <div class="stat"><strong id="statBatch">0</strong><span>Batch</span></div>
+      <div class="stat"><strong id="statReels">0</strong><span>Extra Reels</span></div>
     </div>
 
-    <div id="statusBar" class="status-bar">Idle. Paste a public Instagram profile link and click Start.</div>
+    <div id="statusBar" class="status-bar">Idle. Pick your download folder, paste a profile link, and click Download Everything.</div>
     <div id="logBox" class="log"></div>
 
     <p class="note">
-      Keep this tab open while downloading. If Instagram rate-limits Vercel's IP, the page pauses automatically and resumes from the exact same post.
+      Leave this tab open while downloading. If Instagram slows down or rate-limits Vercel's IP, this page waits automatically and keeps going until every post and reel is done.
     </p>
   </div>
 
 <script>
+const STORAGE_KEY = "iggrab_unlimited_state_v1";
+
 let rootDirHandle = null;
-let running = false;
+let wakeLock = null;
 let paused = false;
 let stopRequested = false;
 
@@ -125,6 +132,56 @@ function setStatus(msg) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+function loadSavedState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveState(state) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (_) {}
+}
+
+function clearState() {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch (_) {}
+  refreshResumeButton();
+}
+
+function refreshResumeButton() {
+  const saved = loadSavedState();
+  const btn = el("resumeSavedBtn");
+  if (saved && saved.profileInput && saved.phase !== "done") {
+    btn.style.display = "block";
+    btn.textContent = `Resume ${saved.username || saved.profileInput} (${saved.postsSeen || 0} posts, ${saved.savedCount || 0} files saved so far)`;
+  } else {
+    btn.style.display = "none";
+  }
+}
+
+async function acquireWakeLock() {
+  try {
+    if ("wakeLock" in navigator) {
+      wakeLock = await navigator.wakeLock.request("screen");
+    }
+  } catch (_) {}
+}
+
+async function releaseWakeLock() {
+  try {
+    if (wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch (_) {}
+}
+
 async function countdown(seconds, reason) {
   for (let s = seconds; s > 0; s--) {
     if (stopRequested) return;
@@ -142,13 +199,13 @@ async function waitWhilePaused() {
 
 if (!("showDirectoryPicker" in window)) {
   el("pickFolderBtn").disabled = true;
-  el("folderStatus").textContent = "Direct folder picker requires desktop Chrome/Edge — files will save to your Chrome Downloads folder.";
+  el("folderStatus").textContent = "Direct folder picker requires desktop Chrome/Edge — files will save to Chrome's default Downloads folder.";
 }
 
 el("pickFolderBtn").addEventListener("click", async () => {
   try {
     rootDirHandle = await window.showDirectoryPicker({ mode: "readwrite" });
-    el("folderStatus").textContent = `Saving directly into folder: ${rootDirHandle.name}\\<username>\\ (existing files will be skipped automatically)`;
+    el("folderStatus").textContent = `Saving directly into: ${rootDirHandle.name}\\\\<username>\\\\ (existing files will be skipped automatically)`;
     log(`Selected folder: ${rootDirHandle.name}`);
   } catch (err) {
     if (err.name !== "AbortError") log(`Folder picker error: ${err.message}`);
@@ -164,7 +221,12 @@ el("pauseBtn").addEventListener("click", () => {
 el("stopBtn").addEventListener("click", () => {
   stopRequested = true;
   paused = false;
-  log("Stop requested — finishing current file...");
+  log("Stop requested — progress is saved so you can resume anytime.");
+});
+
+el("clearSavedBtn").addEventListener("click", () => {
+  clearState();
+  log("Cleared saved resume progress.");
 });
 
 async function saveBlobToFolder(dirHandle, filename, blob) {
@@ -192,57 +254,73 @@ function triggerBrowserDownload(filename, blob) {
 
 async function fetchMediaBlob(mediaUrl) {
   const proxyUrl = `/api/proxy?url=${encodeURIComponent(mediaUrl)}`;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const res = await fetch(proxyUrl);
-    if (res.ok) return await res.blob();
-    if (attempt < 2) await sleep(1500);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(proxyUrl);
+      if (res.ok) return await res.blob();
+    } catch (_) {}
+    if (attempt < 3) await sleep(attempt * 2000);
   }
-  throw new Error("Media proxy failed");
+  throw new Error("Media download failed after 3 tries");
 }
 
-el("startBtn").addEventListener("click", async () => {
-  const profileInput = el("profileInput").value.trim();
+async function runDownload(resumeState) {
+  const profileInput = resumeState ? resumeState.profileInput : el("profileInput").value.trim();
   if (!profileInput) {
     setStatus("Enter an Instagram profile link or username first.");
     return;
   }
 
-  running = true;
+  el("profileInput").value = profileInput;
   paused = false;
   stopRequested = false;
-  logBox.textContent = "";
+  if (!resumeState) logBox.textContent = "";
 
   el("startBtn").disabled = true;
+  el("resumeSavedBtn").disabled = true;
   el("pickFolderBtn").disabled = true;
+  el("clearSavedBtn").disabled = true;
   el("pauseBtn").disabled = false;
   el("pauseBtn").textContent = "Pause";
   el("stopBtn").disabled = false;
 
-  let cursor = null;
-  let batchNum = 0;
-  let savedCount = 0;
-  let skippedCount = 0;
-  let postsSeen = 0;
-  let totalPosts = "?";
+  const state = resumeState ? { ...resumeState } : {
+    profileInput,
+    username: null,
+    phase: "posts",
+    cursor: null,
+    reelCursor: null,
+    reelOffset: 0,
+    picDone: false,
+    postsSeen: 0,
+    reelsSeen: 0,
+    totalPosts: "?",
+    savedCount: 0,
+    skippedCount: 0,
+    downloadedFiles: [],
+  };
+
+  const downloadedSet = new Set(state.downloadedFiles || []);
   let targetDirHandle = null;
-  let consecutiveErrors = 0;
+  let retryDelay = 20;
 
   const updateStats = () => {
-    el("statSaved").textContent = String(savedCount);
-    el("statSkipped").textContent = String(skippedCount);
-    el("statPosts").textContent = `${postsSeen} / ${totalPosts}`;
-    el("statBatch").textContent = String(batchNum);
+    el("statSaved").textContent = String(state.savedCount);
+    el("statSkipped").textContent = String(state.skippedCount);
+    el("statPosts").textContent = `${state.postsSeen} / ${state.totalPosts}`;
+    el("statReels").textContent = String(state.reelsSeen);
   };
   updateStats();
+
+  await acquireWakeLock();
+  log(resumeState ? `Resuming ${state.username || profileInput} from ${state.phase} phase...` : `Starting unlimited download for ${profileInput}...`);
 
   try {
     while (!stopRequested) {
       await waitWhilePaused();
       if (stopRequested) break;
 
-      batchNum += 1;
-      updateStats();
-      setStatus(`Fetching batch #${batchNum} from Instagram...`);
+      setStatus(`Fetching next ${state.phase} batch from Instagram...`);
 
       let res, data;
       try {
@@ -250,120 +328,154 @@ el("startBtn").addEventListener("click", async () => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            profile_input: profileInput,
-            cursor,
-            batch_size: parseInt(el("batchSize").value, 10) || 10,
-            include_pic: el("optPic").checked,
+            profile_input: state.profileInput,
+            phase: state.phase,
+            cursor: state.cursor,
+            reel_cursor: state.reelCursor,
+            reel_offset: state.reelOffset,
+            include_pic: !state.picDone && el("optPic").checked,
             include_posts: el("optPosts").checked,
+            include_reels: el("optReels").checked,
             include_videos: el("optVideos").checked,
             include_captions: el("optCaptions").checked,
           }),
         });
         data = await res.json();
       } catch (err) {
-        consecutiveErrors += 1;
-        log(`Network/timeout hiccup on batch #${batchNum}: ${err.message}`);
-        if (consecutiveErrors >= 5) {
-          setStatus("Stopped after 5 consecutive server errors.");
-          break;
-        }
-        batchNum -= 1;
-        await countdown(15, "Connection hiccup.");
+        log(`Server/network hiccup (${err.message}). Keeping going — retrying in ${retryDelay}s...`);
+        await countdown(retryDelay, "Connection hiccup.");
+        retryDelay = Math.min(120, retryDelay + 15);
         continue;
       }
 
+      if (data.warning) {
+        log(`Note: ${data.warning}`);
+      }
+
       if (!res.ok && !data.rate_limited) {
-        log(`Error: ${data.error || "Unknown error"}`);
-        setStatus(`Stopped: ${data.error || "Request failed"}`);
-        break;
+        if (res.status === 400 || res.status === 403 || res.status === 404) {
+          log(`Stopped: ${data.error || "Cannot access profile"}`);
+          setStatus(`Stopped: ${data.error || "Cannot access profile"}`);
+          break;
+        }
+        log(`Temporary error (${data.error || res.status}). Retrying in ${retryDelay}s...`);
+        await countdown(retryDelay, "Temporary server error.");
+        retryDelay = Math.min(120, retryDelay + 15);
+        continue;
       }
 
-      consecutiveErrors = 0;
+      retryDelay = 20;
 
+      if (data.username) state.username = data.username;
       if (data.total_posts !== undefined && data.total_posts !== null) {
-        totalPosts = data.total_posts;
+        state.totalPosts = data.total_posts;
       }
 
-      if (rootDirHandle && !targetDirHandle && data.username) {
-        targetDirHandle = await rootDirHandle.getDirectoryHandle(data.username, { create: true });
+      if (rootDirHandle && !targetDirHandle && state.username) {
+        targetDirHandle = await rootDirHandle.getDirectoryHandle(state.username, { create: true });
       }
 
       const items = data.items || [];
-      postsSeen += data.posts_in_batch || 0;
-      updateStats();
-
-      if (items.length > 0) {
-        log(`Batch #${batchNum}: downloading ${items.length} file(s)...`);
+      if (state.phase === "posts") {
+        state.postsSeen += data.items_in_batch || 0;
+      } else if (state.phase === "reels") {
+        state.reelsSeen += data.items_in_batch || 0;
       }
+      if (data.pic_included) state.picDone = true;
+      updateStats();
 
       for (const item of items) {
         await waitWhilePaused();
         if (stopRequested) break;
+
+        if (!targetDirHandle && downloadedSet.has(item.filename)) {
+          state.skippedCount += 1;
+          updateStats();
+          continue;
+        }
 
         try {
           let blob;
           if (item.kind === "text") {
             blob = new Blob([item.text], { type: "text/plain;charset=utf-8" });
           } else {
-            setStatus(`Downloading ${item.filename}...`);
+            setStatus(`Saving ${item.filename}...`);
             blob = await fetchMediaBlob(item.url);
           }
 
           if (targetDirHandle) {
             const outcome = await saveBlobToFolder(targetDirHandle, item.filename, blob);
             if (outcome === "skipped") {
-              skippedCount += 1;
-              log(`  skipped (already exists): ${item.filename}`);
+              state.skippedCount += 1;
+              log(`  skipped (already in folder): ${item.filename}`);
             } else {
-              savedCount += 1;
+              state.savedCount += 1;
               log(`  saved: ${item.filename}`);
             }
           } else {
             triggerBrowserDownload(item.filename, blob);
-            savedCount += 1;
+            state.savedCount += 1;
             log(`  downloaded: ${item.filename}`);
-            await sleep(300);
+            await sleep(250);
           }
+          downloadedSet.add(item.filename);
           updateStats();
         } catch (fileErr) {
-          log(`  failed ${item.filename}: ${fileErr.message}`);
+          log(`  skipped failed file ${item.filename}: ${fileErr.message}`);
         }
       }
 
+      if (data.cursor !== undefined) state.cursor = data.cursor;
+      if (data.reel_cursor !== undefined) state.reelCursor = data.reel_cursor;
+      if (data.reel_offset !== undefined) state.reelOffset = data.reel_offset;
+      if (data.next_phase) state.phase = data.next_phase;
+
+      state.downloadedFiles = Array.from(downloadedSet).slice(-5000);
+      saveState(state);
+
       if (stopRequested) break;
 
-      if (data.cursor !== undefined) {
-        cursor = data.cursor;
-      }
-
       if (data.rate_limited) {
-        const waitSec = data.retry_after || 45;
-        log(`Instagram rate limit hit (${data.error || "429"}). Waiting ${waitSec}s before auto-resuming...`);
+        const waitSec = Math.max(25, Math.min(120, data.retry_after || 45));
+        log(`Instagram rate limit hit (${data.error || "429"}). Auto-resuming in ${waitSec}s...`);
         await countdown(waitSec, "Instagram rate limit.");
         continue;
       }
 
-      if (data.done) {
-        setStatus(`Finished! Saved ${savedCount} file(s), skipped ${skippedCount}.`);
-        log("All available profile items downloaded.");
+      if (data.done || state.phase === "done") {
+        state.phase = "done";
+        clearState();
+        setStatus(`All done! Saved ${state.savedCount} file(s), skipped ${state.skippedCount}.`);
+        log("Completed 100% of available posts and reels.");
         break;
       }
 
-      await sleep(1500);
+      await sleep(1200);
     }
 
     if (stopRequested) {
-      setStatus(`Stopped by user. Saved ${savedCount} file(s), skipped ${skippedCount}.`);
-      log("Download stopped.");
+      saveState(state);
+      setStatus(`Stopped. Saved ${state.savedCount} file(s). Click Resume anytime to continue from this exact spot.`);
     }
   } finally {
-    running = false;
+    await releaseWakeLock();
     el("startBtn").disabled = false;
+    el("resumeSavedBtn").disabled = false;
+    el("clearSavedBtn").disabled = false;
     if ("showDirectoryPicker" in window) el("pickFolderBtn").disabled = false;
     el("pauseBtn").disabled = true;
     el("stopBtn").disabled = true;
+    refreshResumeButton();
   }
+}
+
+el("startBtn").addEventListener("click", () => runDownload(null));
+el("resumeSavedBtn").addEventListener("click", () => {
+  const saved = loadSavedState();
+  if (saved) runDownload(saved);
 });
+
+refreshResumeButton();
 </script>
 </body>
 </html>
@@ -391,6 +503,11 @@ def is_allowed_media_url(url: str) -> bool:
     if parsed.scheme != "https" or not host:
         return False
     return any(host == d or host.endswith("." + d) for d in ALLOWED_MEDIA_DOMAINS)
+
+
+def is_rate_limit_msg(msg: str) -> bool:
+    lower = msg.lower()
+    return any(tok in lower for tok in ("429", "wait a few minutes", "401", "too many", "rate limit"))
 
 
 def make_loader() -> instaloader.Instaloader:
@@ -436,12 +553,15 @@ def home():
 def api_batch():
     payload = request.get_json(silent=True) or {}
     raw_input = payload.get("profile_input", "")
+    phase = payload.get("phase") or "posts"
     cursor = payload.get("cursor")
-    include_pic = bool(payload.get("include_pic", True))
+    reel_cursor = payload.get("reel_cursor")
+    reel_offset = max(0, int(payload.get("reel_offset") or 0))
+    include_pic = bool(payload.get("include_pic", False))
     include_posts = bool(payload.get("include_posts", True))
+    include_reels = bool(payload.get("include_reels", True))
     include_videos = bool(payload.get("include_videos", True))
     include_captions = bool(payload.get("include_captions", False))
-    batch_size = max(1, min(20, int(payload.get("batch_size") or 10)))
 
     try:
         username = parse_username(raw_input)
@@ -458,21 +578,27 @@ def api_batch():
         return jsonify({
             "username": username,
             "items": [],
-            "posts_in_batch": 0,
+            "items_in_batch": 0,
+            "next_phase": phase,
             "cursor": cursor,
+            "reel_cursor": reel_cursor,
+            "reel_offset": reel_offset,
             "done": False,
             "rate_limited": True,
-            "retry_after": max(20, min(int(rl.wait_seconds), 90)),
+            "retry_after": max(25, min(int(rl.wait_seconds), 120)),
             "error": str(rl),
         }), 429
     except Exception as exc:
         msg = str(exc)
-        if any(tok in msg.lower() for tok in ("429", "wait a few minutes", "401", "too many")):
+        if is_rate_limit_msg(msg):
             return jsonify({
                 "username": username,
                 "items": [],
-                "posts_in_batch": 0,
+                "items_in_batch": 0,
+                "next_phase": phase,
                 "cursor": cursor,
+                "reel_cursor": reel_cursor,
+                "reel_offset": reel_offset,
                 "done": False,
                 "rate_limited": True,
                 "retry_after": 45,
@@ -484,86 +610,231 @@ def api_batch():
         return jsonify({"error": f"@{username} is private. Run iggrab web locally with Instagram login."}), 403
 
     items = []
-    if cursor is None and include_pic and profile.profile_pic_url:
+    pic_included = False
+    if include_pic and profile.profile_pic_url:
         items.append({
             "filename": f"{username}_profile_pic.jpg",
             "url": profile.profile_pic_url,
             "kind": "media",
         })
+        pic_included = True
 
-    if not include_posts:
+    if phase == "posts":
+        if not include_posts:
+            next_phase = "reels" if include_reels else "done"
+            return jsonify({
+                "username": username,
+                "total_posts": profile.mediacount,
+                "pic_included": pic_included,
+                "items": items,
+                "items_in_batch": 0,
+                "next_phase": next_phase,
+                "cursor": None,
+                "reel_cursor": reel_cursor,
+                "reel_offset": reel_offset,
+                "done": next_phase == "done",
+                "rate_limited": False,
+            })
+
+        post_iter = profile.get_posts()
+        if cursor:
+            try:
+                post_iter.thaw(instaloader.load_structure(loader.context, cursor))
+            except Exception as exc:
+                return jsonify({"error": f"Saved post cursor expired ({exc}). Click Reset Saved Progress and restart."}), 400
+
+        done_count = 0
+        exhausted = True
+        rate_limited = False
+        retry_after = 45
+        rate_error = None
+        start_ts = time.monotonic()
+
+        try:
+            for post in post_iter:
+                try:
+                    items.extend(extract_post_items(post, include_videos, include_captions))
+                except RateLimitWait:
+                    raise
+                except Exception:
+                    pass
+
+                done_count += 1
+                if done_count >= BATCH_ITEMS or (time.monotonic() - start_ts) >= BATCH_MAX_SECONDS:
+                    exhausted = False
+                    break
+        except RateLimitWait as rl:
+            exhausted = False
+            rate_limited = True
+            retry_after = max(25, min(int(rl.wait_seconds), 120))
+            rate_error = str(rl)
+        except Exception as exc:
+            msg = str(exc)
+            if is_rate_limit_msg(msg):
+                exhausted = False
+                rate_limited = True
+                retry_after = 45
+                rate_error = msg
+            else:
+                return jsonify({"error": f"Instagram stopped the posts batch: {msg}"}), 502
+
+        next_cursor = None
+        if not exhausted:
+            try:
+                next_cursor = instaloader.get_json_structure(post_iter.freeze())
+            except Exception:
+                next_cursor = cursor
+            next_phase = "posts"
+        else:
+            next_phase = "reels" if include_reels else "done"
+
         return jsonify({
             "username": username,
             "total_posts": profile.mediacount,
-            "posts_in_batch": 0,
+            "pic_included": pic_included,
             "items": items,
-            "cursor": None,
-            "done": True,
-            "rate_limited": False,
-        })
+            "items_in_batch": done_count,
+            "next_phase": next_phase,
+            "cursor": next_cursor,
+            "reel_cursor": reel_cursor,
+            "reel_offset": reel_offset,
+            "done": next_phase == "done" and not rate_limited,
+            "rate_limited": rate_limited,
+            "retry_after": retry_after,
+            "error": rate_error,
+        }), (429 if rate_limited else 200)
 
-    post_iter = profile.get_posts()
-    if cursor:
+    if phase == "reels":
+        if not include_reels or not hasattr(profile, "get_reels"):
+            return jsonify({
+                "username": username,
+                "total_posts": profile.mediacount,
+                "pic_included": pic_included,
+                "items": items,
+                "items_in_batch": 0,
+                "next_phase": "done",
+                "done": True,
+                "rate_limited": False,
+            })
+
         try:
-            frozen = instaloader.load_structure(loader.context, cursor)
-            post_iter.thaw(frozen)
+            reels_iter = profile.get_reels()
+        except instaloader.exceptions.LoginRequiredException:
+            return jsonify({
+                "username": username,
+                "total_posts": profile.mediacount,
+                "pic_included": pic_included,
+                "items": items,
+                "items_in_batch": 0,
+                "next_phase": "done",
+                "done": True,
+                "rate_limited": False,
+                "warning": "Separate Reels tab requires login; all reels posted to the main grid were already downloaded.",
+            })
         except Exception as exc:
-            return jsonify({"error": f"Could not resume batch cursor: {exc}"}), 400
+            msg = str(exc)
+            if is_rate_limit_msg(msg):
+                return jsonify({
+                    "username": username,
+                    "items": items,
+                    "items_in_batch": 0,
+                    "next_phase": "reels",
+                    "reel_cursor": reel_cursor,
+                    "reel_offset": reel_offset,
+                    "done": False,
+                    "rate_limited": True,
+                    "retry_after": 45,
+                    "error": msg,
+                }), 429
+            return jsonify({
+                "username": username,
+                "total_posts": profile.mediacount,
+                "pic_included": pic_included,
+                "items": items,
+                "items_in_batch": 0,
+                "next_phase": "done",
+                "done": True,
+                "rate_limited": False,
+                "warning": f"Skipped separate Reels tab ({msg}); main grid reels were already included.",
+            })
 
-    posts_done = 0
-    exhausted = True
-    rate_limited = False
-    retry_after = 45
-    rate_error = None
-    start_ts = time.monotonic()
-
-    try:
-        for post in post_iter:
+        supports_freeze = hasattr(reels_iter, "freeze") and hasattr(reels_iter, "thaw")
+        if supports_freeze and reel_cursor:
             try:
-                items.extend(extract_post_items(post, include_videos, include_captions))
-            except RateLimitWait:
-                raise
+                reels_iter.thaw(instaloader.load_structure(loader.context, reel_cursor))
             except Exception:
-                pass
+                reel_cursor = None
 
-            posts_done += 1
-            if posts_done >= batch_size or (time.monotonic() - start_ts) >= 15:
-                exhausted = False
-                break
-    except RateLimitWait as rl:
-        exhausted = False
-        rate_limited = True
-        retry_after = max(20, min(int(rl.wait_seconds), 90))
-        rate_error = str(rl)
-    except Exception as exc:
-        msg = str(exc)
-        if any(tok in msg.lower() for tok in ("429", "wait a few minutes", "401", "too many")):
+        iterable = reels_iter if supports_freeze else itertools.islice(reels_iter, reel_offset, None)
+
+        done_count = 0
+        exhausted = True
+        rate_limited = False
+        retry_after = 45
+        rate_error = None
+        warning = None
+        start_ts = time.monotonic()
+
+        try:
+            for reel in iterable:
+                try:
+                    items.extend(extract_post_items(reel, include_videos, include_captions))
+                except RateLimitWait:
+                    raise
+                except Exception:
+                    pass
+
+                done_count += 1
+                if not supports_freeze:
+                    reel_offset += 1
+                if done_count >= BATCH_ITEMS or (time.monotonic() - start_ts) >= BATCH_MAX_SECONDS:
+                    exhausted = False
+                    break
+        except instaloader.exceptions.LoginRequiredException:
+            exhausted = True
+            warning = "Separate Reels tab requires login; main grid reels were already downloaded."
+        except RateLimitWait as rl:
             exhausted = False
             rate_limited = True
-            retry_after = 45
-            rate_error = msg
-        else:
-            return jsonify({"error": f"Instagram stopped the batch: {msg}"}), 502
+            retry_after = max(25, min(int(rl.wait_seconds), 120))
+            rate_error = str(rl)
+        except Exception as exc:
+            msg = str(exc)
+            if is_rate_limit_msg(msg):
+                exhausted = False
+                rate_limited = True
+                retry_after = 45
+                rate_error = msg
+            else:
+                exhausted = True
+                warning = f"Separate Reels tab ended early ({msg}); main grid reels were already included."
 
-    next_cursor = None
-    if not exhausted:
-        try:
-            next_cursor = instaloader.get_json_structure(post_iter.freeze())
-        except Exception:
-            next_cursor = cursor
+        next_reel_cursor = None
+        if not exhausted and supports_freeze:
+            try:
+                next_reel_cursor = instaloader.get_json_structure(reels_iter.freeze())
+            except Exception:
+                next_reel_cursor = reel_cursor
 
-    status_code = 429 if rate_limited else 200
-    return jsonify({
-        "username": username,
-        "total_posts": profile.mediacount,
-        "posts_in_batch": posts_done,
-        "items": items,
-        "cursor": next_cursor,
-        "done": exhausted and not rate_limited,
-        "rate_limited": rate_limited,
-        "retry_after": retry_after,
-        "error": rate_error,
-    }), status_code
+        next_phase = "reels" if not exhausted else "done"
+        return jsonify({
+            "username": username,
+            "total_posts": profile.mediacount,
+            "pic_included": pic_included,
+            "items": items,
+            "items_in_batch": done_count,
+            "next_phase": next_phase,
+            "cursor": None,
+            "reel_cursor": next_reel_cursor,
+            "reel_offset": reel_offset,
+            "done": next_phase == "done" and not rate_limited,
+            "rate_limited": rate_limited,
+            "retry_after": retry_after,
+            "error": rate_error,
+            "warning": warning,
+        }), (429 if rate_limited else 200)
+
+    return jsonify({"done": True, "next_phase": "done", "items": []})
 
 
 @app.route("/api/proxy", methods=["GET"])
