@@ -61,9 +61,6 @@ ignore = ["SIM108"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-q"
 
 [tool.uv]
 package = false
