@@ -1,7 +1,8 @@
 import itertools
+import os
 import re
 import time
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import instaloader
 import requests
@@ -21,6 +22,10 @@ class RateLimitWait(Exception):
         self.wait_seconds = wait_seconds
 
 
+class InvalidSessionError(Exception):
+    pass
+
+
 class FastFailRateController(instaloader.RateController):
     def sleep(self, secs: float) -> None:
         if secs > 4:
@@ -28,20 +33,23 @@ class FastFailRateController(instaloader.RateController):
         time.sleep(secs)
 
 
-HTML_PAGE = """<!doctype html>
+HTML_PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>iggrab — Unlimited Posts & Reels Downloader</title>
+  <title>iggrab — Unlimited Vercel Downloader</title>
   <style>
     * { box-sizing: border-box; }
     body { font-family: system-ui, -apple-system, sans-serif; background: #0f1117; color: #f3f4f6; margin: 0; padding: 2rem 1rem; display: flex; justify-content: center; }
     .card { width: 100%; max-width: 660px; background: #181b23; border: 1px solid #2b3040; border-radius: 14px; padding: 1.75rem; }
     h1 { margin: 0 0 0.35rem; font-size: 1.6rem; }
     p.sub { color: #9ca3af; margin: 0 0 1.25rem; font-size: 0.94rem; }
-    label { display: block; font-size: 0.9rem; margin-bottom: 0.35rem; color: #d1d5db; }
-    input[type="text"] { width: 100%; padding: 0.75rem; border-radius: 8px; border: 1px solid #374151; background: #0f1117; color: #fff; font-size: 0.98rem; margin-bottom: 1rem; }
+    label { display: block; font-size: 0.88rem; margin-bottom: 0.35rem; color: #d1d5db; }
+    input[type="text"], input[type="password"] { width: 100%; padding: 0.72rem; border-radius: 8px; border: 1px solid #374151; background: #0f1117; color: #fff; font-size: 0.96rem; margin-bottom: 0.9rem; }
+    .cookie-box { background: #12151d; border: 1px solid #2b3040; border-radius: 10px; padding: 0.9rem; margin-bottom: 1rem; }
+    .cookie-hint { font-size: 0.8rem; color: #9ca3af; margin: -0.45rem 0 0; line-height: 1.4; }
+    .env-badge { display: inline-block; background: #064e3b; color: #a7f3d0; font-size: 0.78rem; padding: 0.2rem 0.55rem; border-radius: 999px; margin-bottom: 0.5rem; }
     .checks { display: flex; flex-wrap: wrap; gap: 0.95rem; margin-bottom: 1rem; }
     .checks label { display: flex; align-items: center; gap: 0.4rem; margin: 0; cursor: pointer; }
     .row { display: flex; gap: 0.65rem; flex-wrap: wrap; margin-bottom: 0.85rem; }
@@ -67,10 +75,19 @@ HTML_PAGE = """<!doctype html>
 <body>
   <div class="card">
     <h1>iggrab — All Posts &amp; Reels</h1>
-    <p class="sub">No post limit and no total time limit. Keeps downloading automatically until the entire public profile is saved.</p>
+    <p class="sub">100% browser-based on Vercel. No post limit and no total time limit.</p>
 
     <label for="profileInput">Instagram profile URL or username</label>
     <input id="profileInput" type="text" placeholder="https://www.instagram.com/username/" />
+
+    <div class="cookie-box">
+      {% if has_env_cookie %}
+        <div class="env-badge">Server IG_SESSIONID configured</div>
+      {% endif %}
+      <label for="sessionIdInput">Instagram <code>sessionid</code> cookie {% if has_env_cookie %}(optional override){% else %}(required on Vercel){% endif %}</label>
+      <input id="sessionIdInput" type="password" placeholder="Paste your Instagram sessionid cookie value here" autocomplete="off" />
+      <p class="cookie-hint">In Chrome on instagram.com: press F12 → Application → Cookies → https://www.instagram.com → copy the Value of <code>sessionid</code>. Only sent to your own Vercel backend.</p>
+    </div>
 
     <div class="checks">
       <label><input id="optPic" type="checkbox" checked /> Profile picture</label>
@@ -100,16 +117,17 @@ HTML_PAGE = """<!doctype html>
       <div class="stat"><strong id="statReels">0</strong><span>Extra Reels</span></div>
     </div>
 
-    <div id="statusBar" class="status-bar">Idle. Pick your download folder, paste a profile link, and click Download Everything.</div>
+    <div id="statusBar" class="status-bar">Idle. Paste your sessionid cookie, pick a download folder, and click Download Everything.</div>
     <div id="logBox" class="log"></div>
 
     <p class="note">
-      Leave this tab open while downloading. If Instagram slows down or rate-limits Vercel's IP, this page waits automatically and keeps going until every post and reel is done.
+      Keep this tab open while downloading. Progress is saved automatically after every batch so you can resume from the exact same post if you stop or refresh.
     </p>
   </div>
 
 <script>
-const STORAGE_KEY = "iggrab_unlimited_state_v1";
+const STORAGE_KEY = "iggrab_unlimited_state_v2";
+const HAS_ENV_COOKIE = {{ 'true' if has_env_cookie else 'false' }};
 
 let rootDirHandle = null;
 let wakeLock = null;
@@ -122,7 +140,7 @@ const statusBar = el("statusBar");
 
 function log(msg) {
   const ts = new Date().toLocaleTimeString();
-  logBox.textContent += `[${ts}] ${msg}\\n`;
+  logBox.textContent += `[${ts}] ${msg}\n`;
   logBox.scrollTop = logBox.scrollHeight;
 }
 
@@ -205,7 +223,7 @@ if (!("showDirectoryPicker" in window)) {
 el("pickFolderBtn").addEventListener("click", async () => {
   try {
     rootDirHandle = await window.showDirectoryPicker({ mode: "readwrite" });
-    el("folderStatus").textContent = `Saving directly into: ${rootDirHandle.name}\\\\<username>\\\\ (existing files will be skipped automatically)`;
+    el("folderStatus").textContent = `Saving directly into: ${rootDirHandle.name}\\<username>\\ (existing files will be skipped automatically)`;
     log(`Selected folder: ${rootDirHandle.name}`);
   } catch (err) {
     if (err.name !== "AbortError") log(`Folder picker error: ${err.message}`);
@@ -266,8 +284,15 @@ async function fetchMediaBlob(mediaUrl) {
 
 async function runDownload(resumeState) {
   const profileInput = resumeState ? resumeState.profileInput : el("profileInput").value.trim();
+  const sessionid = el("sessionIdInput").value.trim();
+
   if (!profileInput) {
     setStatus("Enter an Instagram profile link or username first.");
+    return;
+  }
+  if (!sessionid && !HAS_ENV_COOKIE) {
+    setStatus("Paste your Instagram sessionid cookie first — Instagram blocks anonymous Vercel requests.");
+    log("Missing sessionid cookie. Copy it from Chrome DevTools on instagram.com and paste it into the box above.");
     return;
   }
 
@@ -300,6 +325,7 @@ async function runDownload(resumeState) {
     downloadedFiles: [],
   };
 
+  let verifiedSessionUser = null;
   const downloadedSet = new Set(state.downloadedFiles || []);
   let targetDirHandle = null;
   let retryDelay = 20;
@@ -329,6 +355,8 @@ async function runDownload(resumeState) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             profile_input: state.profileInput,
+            sessionid,
+            session_user: verifiedSessionUser,
             phase: state.phase,
             cursor: state.cursor,
             reel_cursor: state.reelCursor,
@@ -342,18 +370,22 @@ async function runDownload(resumeState) {
         });
         data = await res.json();
       } catch (err) {
-        log(`Server/network hiccup (${err.message}). Keeping going — retrying in ${retryDelay}s...`);
+        log(`Server/network hiccup (${err.message}). Retrying in ${retryDelay}s...`);
         await countdown(retryDelay, "Connection hiccup.");
         retryDelay = Math.min(120, retryDelay + 15);
         continue;
       }
 
+      if (data.session_user && !verifiedSessionUser) {
+        verifiedSessionUser = data.session_user;
+        log(`Authenticated as @${verifiedSessionUser}`);
+      }
       if (data.warning) {
         log(`Note: ${data.warning}`);
       }
 
       if (!res.ok && !data.rate_limited) {
-        if (res.status === 400 || res.status === 403 || res.status === 404) {
+        if ([400, 401, 403, 404].includes(res.status)) {
           log(`Stopped: ${data.error || "Cannot access profile"}`);
           setStatus(`Stopped: ${data.error || "Cannot access profile"}`);
           break;
@@ -450,7 +482,7 @@ async function runDownload(resumeState) {
         break;
       }
 
-      await sleep(1200);
+      await sleep(1500);
     }
 
     if (stopRequested) {
@@ -507,7 +539,21 @@ def is_allowed_media_url(url: str) -> bool:
 
 def is_rate_limit_msg(msg: str) -> bool:
     lower = msg.lower()
-    return any(tok in lower for tok in ("429", "wait a few minutes", "401", "too many", "rate limit"))
+    return any(tok in lower for tok in ("429", "wait a few minutes", "too many", "rate limit"))
+
+
+def is_login_redirect_msg(msg: str) -> bool:
+    lower = msg.lower()
+    return any(tok in lower for tok in ("redirected to login", "login required", "checkpoint", "401"))
+
+
+def clean_sessionid(raw: str) -> str:
+    val = (raw or "").strip().strip('"').strip("'")
+    if val.lower().startswith("sessionid="):
+        val = val.split("=", 1)[1]
+    if ";" in val:
+        val = val.split(";", 1)[0]
+    return val.strip()
 
 
 def make_loader() -> instaloader.Instaloader:
@@ -519,6 +565,36 @@ def make_loader() -> instaloader.Instaloader:
         fatal_status_codes=[401, 403, 429],
         rate_controller=lambda ctx: FastFailRateController(ctx),
     )
+
+
+def apply_session_cookie(loader: instaloader.Instaloader, sessionid: str, known_user: str | None) -> str | None:
+    sid = clean_sessionid(sessionid)
+    if not sid:
+        return None
+
+    jar = loader.context._session.cookies
+    jar.set("sessionid", sid, domain=".instagram.com", path="/")
+
+    decoded_first = unquote(sid).split(":", 1)[0]
+    if decoded_first.isdigit():
+        jar.set("ds_user_id", decoded_first, domain=".instagram.com", path="/")
+
+    csrftoken = os.environ.get("IG_CSRFTOKEN", "").strip()
+    if csrftoken:
+        jar.set("csrftoken", csrftoken, domain=".instagram.com", path="/")
+        loader.context._session.headers["X-CSRFToken"] = csrftoken
+
+    if known_user:
+        loader.context.username = known_user
+        return known_user
+
+    logged_user = loader.test_login()
+    if not logged_user:
+        raise InvalidSessionError(
+            "Instagram rejected that sessionid cookie (expired, logged out, or checkpointed). Open instagram.com in Chrome, check your account, and copy a fresh sessionid."
+        )
+    loader.context.username = logged_user
+    return logged_user
 
 
 def extract_post_items(post, include_videos: bool, include_captions: bool) -> list[dict]:
@@ -546,13 +622,16 @@ def extract_post_items(post, include_videos: bool, include_captions: bool) -> li
 
 @app.route("/", methods=["GET"])
 def home():
-    return render_template_string(HTML_PAGE)
+    has_env_cookie = bool(clean_sessionid(os.environ.get("IG_SESSIONID", "")))
+    return render_template_string(HTML_PAGE, has_env_cookie=has_env_cookie)
 
 
 @app.route("/api/batch", methods=["POST"])
 def api_batch():
     payload = request.get_json(silent=True) or {}
     raw_input = payload.get("profile_input", "")
+    sessionid = clean_sessionid(payload.get("sessionid", "")) or clean_sessionid(os.environ.get("IG_SESSIONID", ""))
+    known_user = (payload.get("session_user") or "").strip() or None
     phase = payload.get("phase") or "posts"
     cursor = payload.get("cursor")
     reel_cursor = payload.get("reel_cursor")
@@ -571,9 +650,9 @@ def api_batch():
     loader = make_loader()
 
     try:
-        profile = instaloader.Profile.from_username(loader.context, username)
-    except instaloader.exceptions.ProfileNotExistsException:
-        return jsonify({"error": f"Profile @{username} does not exist."}), 404
+        session_user = apply_session_cookie(loader, sessionid, known_user)
+    except InvalidSessionError as exc:
+        return jsonify({"error": str(exc)}), 401
     except RateLimitWait as rl:
         return jsonify({
             "username": username,
@@ -604,10 +683,52 @@ def api_batch():
                 "retry_after": 45,
                 "error": msg,
             }), 429
+        return jsonify({"error": f"Could not verify sessionid cookie: {msg}"}), 401
+
+    try:
+        profile = instaloader.Profile.from_username(loader.context, username)
+    except instaloader.exceptions.ProfileNotExistsException:
+        return jsonify({"error": f"Profile @{username} does not exist."}), 404
+    except RateLimitWait as rl:
+        return jsonify({
+            "username": username,
+            "session_user": session_user,
+            "items": [],
+            "items_in_batch": 0,
+            "next_phase": phase,
+            "cursor": cursor,
+            "reel_cursor": reel_cursor,
+            "reel_offset": reel_offset,
+            "done": False,
+            "rate_limited": True,
+            "retry_after": max(25, min(int(rl.wait_seconds), 120)),
+            "error": str(rl),
+        }), 429
+    except Exception as exc:
+        msg = str(exc)
+        if is_login_redirect_msg(msg):
+            return jsonify({
+                "error": "Instagram asked for login/checkpoint on this session. Open instagram.com in Chrome, clear any prompt, and paste a fresh sessionid cookie.",
+            }), 401
+        if is_rate_limit_msg(msg):
+            return jsonify({
+                "username": username,
+                "session_user": session_user,
+                "items": [],
+                "items_in_batch": 0,
+                "next_phase": phase,
+                "cursor": cursor,
+                "reel_cursor": reel_cursor,
+                "reel_offset": reel_offset,
+                "done": False,
+                "rate_limited": True,
+                "retry_after": 45,
+                "error": msg,
+            }), 429
         return jsonify({"error": f"Could not load @{username}: {msg}"}), 502
 
-    if profile.is_private:
-        return jsonify({"error": f"@{username} is private. Run iggrab web locally with Instagram login."}), 403
+    if profile.is_private and not profile.followed_by_viewer and session_user != username:
+        return jsonify({"error": f"@{username} is private and your session account does not follow it."}), 403
 
     items = []
     pic_included = False
@@ -624,6 +745,7 @@ def api_batch():
             next_phase = "reels" if include_reels else "done"
             return jsonify({
                 "username": username,
+                "session_user": session_user,
                 "total_posts": profile.mediacount,
                 "pic_included": pic_included,
                 "items": items,
@@ -670,6 +792,10 @@ def api_batch():
             rate_error = str(rl)
         except Exception as exc:
             msg = str(exc)
+            if is_login_redirect_msg(msg):
+                return jsonify({
+                    "error": "Instagram session expired or hit a checkpoint mid-download. Refresh instagram.com, paste a new sessionid, and click Resume.",
+                }), 401
             if is_rate_limit_msg(msg):
                 exhausted = False
                 rate_limited = True
@@ -690,6 +816,7 @@ def api_batch():
 
         return jsonify({
             "username": username,
+            "session_user": session_user,
             "total_posts": profile.mediacount,
             "pic_included": pic_included,
             "items": items,
@@ -708,6 +835,7 @@ def api_batch():
         if not include_reels or not hasattr(profile, "get_reels"):
             return jsonify({
                 "username": username,
+                "session_user": session_user,
                 "total_posts": profile.mediacount,
                 "pic_included": pic_included,
                 "items": items,
@@ -722,6 +850,7 @@ def api_batch():
         except instaloader.exceptions.LoginRequiredException:
             return jsonify({
                 "username": username,
+                "session_user": session_user,
                 "total_posts": profile.mediacount,
                 "pic_included": pic_included,
                 "items": items,
@@ -729,13 +858,14 @@ def api_batch():
                 "next_phase": "done",
                 "done": True,
                 "rate_limited": False,
-                "warning": "Separate Reels tab requires login; all reels posted to the main grid were already downloaded.",
+                "warning": "Separate Reels tab required fresh login; main grid reels were already downloaded.",
             })
         except Exception as exc:
             msg = str(exc)
             if is_rate_limit_msg(msg):
                 return jsonify({
                     "username": username,
+                    "session_user": session_user,
                     "items": items,
                     "items_in_batch": 0,
                     "next_phase": "reels",
@@ -748,6 +878,7 @@ def api_batch():
                 }), 429
             return jsonify({
                 "username": username,
+                "session_user": session_user,
                 "total_posts": profile.mediacount,
                 "pic_included": pic_included,
                 "items": items,
@@ -792,7 +923,7 @@ def api_batch():
                     break
         except instaloader.exceptions.LoginRequiredException:
             exhausted = True
-            warning = "Separate Reels tab requires login; main grid reels were already downloaded."
+            warning = "Separate Reels tab required fresh login; main grid reels were already downloaded."
         except RateLimitWait as rl:
             exhausted = False
             rate_limited = True
@@ -819,6 +950,7 @@ def api_batch():
         next_phase = "reels" if not exhausted else "done"
         return jsonify({
             "username": username,
+            "session_user": session_user,
             "total_posts": profile.mediacount,
             "pic_included": pic_included,
             "items": items,
