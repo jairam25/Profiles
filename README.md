@@ -4,8 +4,7 @@
 > stories, highlights, tagged posts, profile picture and metadata — in one
 > command (or in your browser), organized in folders.
 
-[![Deploy website](https://github.com/your-github-username/iggrab/actions/workflows/pages.yml/badge.svg)](https://github.com/your-github-username/iggrab/actions/workflows/pages.yml)
-**🌐 Website: https://your-github-username.github.io/iggrab/**
+**🌐 Website: https://jairam25.github.io/Profiles/**
 
 **iggrab** is a friendly wrapper around the battle-tested
 [instaloader](https://instaloader.github.io/) library. No flags to memorize:
@@ -60,7 +59,7 @@ distills that into one command with sane defaults:
 **From source** (any OS with Python ≥ 3.10):
 
 ```bash
-git clone https://github.com/your-github-username/iggrab.git
+git clone https://github.com/jairam25/Profiles.git
 cd iggrab
 pip install .
 ```
@@ -197,17 +196,10 @@ rate controller through, which already spaces requests sensibly.
 
 ## Project website (GitHub Pages)
 
-The repo ships a landing page in [`docs/`](docs/) and a workflow
-(`.github/workflows/pages.yml`) that publishes it to GitHub Pages on every
-push to `main`. After you push this repo to **your** GitHub account:
-
-1. Repo → **Settings → Pages** → *Build and deployment → Source*:
-   **GitHub Actions** (the `pages.yml` workflow appears as the provider).
-2. Open **https://`<your-github-username>`.github.io/iggrab/** — live link,
-   right beside the repo.
-3. Replace the `your-github-username` placeholders in `README.md`
-   (badge + website URL) and `docs/index.html` (GitHub buttons/links) with
-   your actual username — they are marked with `your-github-username`.
+This repo publishes a landing page to GitHub Pages: **https://jairam25.github.io/Profiles/** —
+live link, right beside the repo. The page is a single self-contained
+`index.html` (screenshots embedded), so it deploys from the branch root
+with the classic Pages builder: no build step, no workflow needed.
 
 The site shows the paste-a-link widget (browser-side link validation with
 the engine's exact rules), what iggrab downloads, install instructions for
