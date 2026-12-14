@@ -22,10 +22,6 @@ class RateLimitWait(Exception):
         self.wait_seconds = wait_seconds
 
 
-class InvalidSessionError(Exception):
-    pass
-
-
 class FastFailRateController(instaloader.RateController):
     def sleep(self, secs: float) -> None:
         if secs > 4:
@@ -74,7 +70,7 @@ HTML_PAGE = r"""<!doctype html>
 </head>
 <body>
   <div class="card">
-    <h1>iggrab — All Posts &amp; Reels</h1>
+    <h1>iggrab — All Posts & Reels</h1>
     <p class="sub">100% browser-based on Vercel. No post limit and no total time limit.</p>
 
     <label for="profileInput">Instagram profile URL or username</label>
@@ -378,7 +374,7 @@ async function runDownload(resumeState) {
 
       if (data.session_user && !verifiedSessionUser) {
         verifiedSessionUser = data.session_user;
-        log(`Authenticated as @${verifiedSessionUser}`);
+        log(`Session attached (ID: ${verifiedSessionUser})`);
       }
       if (data.warning) {
         log(`Note: ${data.warning}`);
@@ -580,21 +576,23 @@ def apply_session_cookie(loader: instaloader.Instaloader, sessionid: str, known_
         jar.set("ds_user_id", decoded_first, domain=".instagram.com", path="/")
 
     csrftoken = os.environ.get("IG_CSRFTOKEN", "").strip()
+    if not csrftoken:
+        try:
+            loader.context._session.get(
+                "https://www.instagram.com/",
+                timeout=15,
+                allow_redirects=True,
+            )
+            csrftoken = next((c.value for c in jar if c.name == "csrftoken" and c.value), "")
+        except Exception:
+            csrftoken = ""
+
     if csrftoken:
         jar.set("csrftoken", csrftoken, domain=".instagram.com", path="/")
         loader.context._session.headers["X-CSRFToken"] = csrftoken
 
-    if known_user:
-        loader.context.username = known_user
-        return known_user
-
-    logged_user = loader.test_login()
-    if not logged_user:
-        raise InvalidSessionError(
-            "Instagram rejected that sessionid cookie (expired, logged out, or checkpointed). Open instagram.com in Chrome, check your account, and copy a fresh sessionid."
-        )
-    loader.context.username = logged_user
-    return logged_user
+    loader.context.username = known_user or decoded_first or "ig_user"
+    return loader.context.username
 
 
 def extract_post_items(post, include_videos: bool, include_captions: bool) -> list[dict]:
@@ -648,42 +646,7 @@ def api_batch():
         return jsonify({"error": str(exc)}), 400
 
     loader = make_loader()
-
-    try:
-        session_user = apply_session_cookie(loader, sessionid, known_user)
-    except InvalidSessionError as exc:
-        return jsonify({"error": str(exc)}), 401
-    except RateLimitWait as rl:
-        return jsonify({
-            "username": username,
-            "items": [],
-            "items_in_batch": 0,
-            "next_phase": phase,
-            "cursor": cursor,
-            "reel_cursor": reel_cursor,
-            "reel_offset": reel_offset,
-            "done": False,
-            "rate_limited": True,
-            "retry_after": max(25, min(int(rl.wait_seconds), 120)),
-            "error": str(rl),
-        }), 429
-    except Exception as exc:
-        msg = str(exc)
-        if is_rate_limit_msg(msg):
-            return jsonify({
-                "username": username,
-                "items": [],
-                "items_in_batch": 0,
-                "next_phase": phase,
-                "cursor": cursor,
-                "reel_cursor": reel_cursor,
-                "reel_offset": reel_offset,
-                "done": False,
-                "rate_limited": True,
-                "retry_after": 45,
-                "error": msg,
-            }), 429
-        return jsonify({"error": f"Could not verify sessionid cookie: {msg}"}), 401
+    session_user = apply_session_cookie(loader, sessionid, known_user)
 
     try:
         profile = instaloader.Profile.from_username(loader.context, username)
@@ -708,7 +671,7 @@ def api_batch():
         msg = str(exc)
         if is_login_redirect_msg(msg):
             return jsonify({
-                "error": "Instagram asked for login/checkpoint on this session. Open instagram.com in Chrome, clear any prompt, and paste a fresh sessionid cookie.",
+                "error": "Instagram blocked Vercel's IP or asked for a security check on this session. Check instagram.com in Chrome, or switch to a Chrome Extension.",
             }), 401
         if is_rate_limit_msg(msg):
             return jsonify({
@@ -832,172 +795,4 @@ def api_batch():
         }), (429 if rate_limited else 200)
 
     if phase == "reels":
-        if not include_reels or not hasattr(profile, "get_reels"):
-            return jsonify({
-                "username": username,
-                "session_user": session_user,
-                "total_posts": profile.mediacount,
-                "pic_included": pic_included,
-                "items": items,
-                "items_in_batch": 0,
-                "next_phase": "done",
-                "done": True,
-                "rate_limited": False,
-            })
-
-        try:
-            reels_iter = profile.get_reels()
-        except instaloader.exceptions.LoginRequiredException:
-            return jsonify({
-                "username": username,
-                "session_user": session_user,
-                "total_posts": profile.mediacount,
-                "pic_included": pic_included,
-                "items": items,
-                "items_in_batch": 0,
-                "next_phase": "done",
-                "done": True,
-                "rate_limited": False,
-                "warning": "Separate Reels tab required fresh login; main grid reels were already downloaded.",
-            })
-        except Exception as exc:
-            msg = str(exc)
-            if is_rate_limit_msg(msg):
-                return jsonify({
-                    "username": username,
-                    "session_user": session_user,
-                    "items": items,
-                    "items_in_batch": 0,
-                    "next_phase": "reels",
-                    "reel_cursor": reel_cursor,
-                    "reel_offset": reel_offset,
-                    "done": False,
-                    "rate_limited": True,
-                    "retry_after": 45,
-                    "error": msg,
-                }), 429
-            return jsonify({
-                "username": username,
-                "session_user": session_user,
-                "total_posts": profile.mediacount,
-                "pic_included": pic_included,
-                "items": items,
-                "items_in_batch": 0,
-                "next_phase": "done",
-                "done": True,
-                "rate_limited": False,
-                "warning": f"Skipped separate Reels tab ({msg}); main grid reels were already included.",
-            })
-
-        supports_freeze = hasattr(reels_iter, "freeze") and hasattr(reels_iter, "thaw")
-        if supports_freeze and reel_cursor:
-            try:
-                reels_iter.thaw(instaloader.load_structure(loader.context, reel_cursor))
-            except Exception:
-                reel_cursor = None
-
-        iterable = reels_iter if supports_freeze else itertools.islice(reels_iter, reel_offset, None)
-
-        done_count = 0
-        exhausted = True
-        rate_limited = False
-        retry_after = 45
-        rate_error = None
-        warning = None
-        start_ts = time.monotonic()
-
-        try:
-            for reel in iterable:
-                try:
-                    items.extend(extract_post_items(reel, include_videos, include_captions))
-                except RateLimitWait:
-                    raise
-                except Exception:
-                    pass
-
-                done_count += 1
-                if not supports_freeze:
-                    reel_offset += 1
-                if done_count >= BATCH_ITEMS or (time.monotonic() - start_ts) >= BATCH_MAX_SECONDS:
-                    exhausted = False
-                    break
-        except instaloader.exceptions.LoginRequiredException:
-            exhausted = True
-            warning = "Separate Reels tab required fresh login; main grid reels were already downloaded."
-        except RateLimitWait as rl:
-            exhausted = False
-            rate_limited = True
-            retry_after = max(25, min(int(rl.wait_seconds), 120))
-            rate_error = str(rl)
-        except Exception as exc:
-            msg = str(exc)
-            if is_rate_limit_msg(msg):
-                exhausted = False
-                rate_limited = True
-                retry_after = 45
-                rate_error = msg
-            else:
-                exhausted = True
-                warning = f"Separate Reels tab ended early ({msg}); main grid reels were already included."
-
-        next_reel_cursor = None
-        if not exhausted and supports_freeze:
-            try:
-                next_reel_cursor = instaloader.get_json_structure(reels_iter.freeze())
-            except Exception:
-                next_reel_cursor = reel_cursor
-
-        next_phase = "reels" if not exhausted else "done"
-        return jsonify({
-            "username": username,
-            "session_user": session_user,
-            "total_posts": profile.mediacount,
-            "pic_included": pic_included,
-            "items": items,
-            "items_in_batch": done_count,
-            "next_phase": next_phase,
-            "cursor": None,
-            "reel_cursor": next_reel_cursor,
-            "reel_offset": reel_offset,
-            "done": next_phase == "done" and not rate_limited,
-            "rate_limited": rate_limited,
-            "retry_after": retry_after,
-            "error": rate_error,
-            "warning": warning,
-        }), (429 if rate_limited else 200)
-
-    return jsonify({"done": True, "next_phase": "done", "items": []})
-
-
-@app.route("/api/proxy", methods=["GET"])
-def api_proxy():
-    media_url = request.args.get("url", "")
-    if not is_allowed_media_url(media_url):
-        return jsonify({"error": "Invalid media URL."}), 400
-
-    try:
-        upstream = requests.get(
-            media_url,
-            stream=True,
-            timeout=25,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36"},
-        )
-        upstream.raise_for_status()
-    except Exception as exc:
-        return jsonify({"error": f"Failed to fetch media: {exc}"}), 502
-
-    content_type = upstream.headers.get("Content-Type", "application/octet-stream")
-
-    def generate():
-        try:
-            for chunk in upstream.iter_content(chunk_size=64 * 1024):
-                if chunk:
-                    yield chunk
-        finally:
-            upstream.close()
-
-    return Response(
-        stream_with_context(generate()),
-        mimetype=content_type,
-        headers={"Cache-Control": "no-store"},
-    )
+        if
