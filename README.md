@@ -60,7 +60,7 @@ distills that into one command with sane defaults:
 
 ```bash
 git clone https://github.com/jairam25/Profiles.git
-cd Profiles
+cd iggrab
 pip install .
 ```
 

@@ -102,6 +102,29 @@
     .hero{grid-template-columns:1fr}
     .grid2{grid-template-columns:1fr}
   }
+
+  /* remote-drive bridge */
+  .trybtn{
+    background:linear-gradient(90deg,var(--accent),var(--accent2));color:#fff;border:0;
+    border-radius:10px;padding:10px 18px;font-size:.95rem;font-weight:600;cursor:pointer;
+    margin-right:8px
+  }
+  .trybtn:hover{filter:brightness(1.1)}
+  .bridgestat{font-size:.88rem}
+  .bridgestat.on{color:var(--ok)}
+  .bridgestat.off{color:var(--err)}
+  .bridgestat.dim{color:var(--muted)}
+  .trylog{
+    background:#0b0d12;border:1px solid var(--line);border-radius:10px;padding:10px 12px;
+    height:150px;overflow-y:auto;font-family:ui-monospace,Consolas,monospace;font-size:.78rem;
+    color:#9fb0c8;white-space:pre-wrap;margin-top:10px;display:none
+  }
+  .tryres{margin-top:10px}
+  .tryres table{width:100%;border-collapse:collapse;font-size:.85rem}
+  .tryres th,.tryres td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
+  .tryres th.num,.tryres td.num{text-align:right}
+  .tryres th{color:var(--muted)}
+
 </style>
 </head>
 <body>
@@ -133,14 +156,26 @@
 
   <section class="card">
     <h2><span class="n">①</span> Try it — paste a link, see what you'd get</h2>
-    <div class="try">
-      <input id="ref" placeholder="https://www.instagram.com/username/  ·  @username  ·  username" spellcheck="false" aria-label="Instagram profile link">
-      <div class="tryout" id="out" aria-live="polite"></div>
+    
+<div class="try">
+  <input id="ref" placeholder="https://www.instagram.com/username/  ·  @username  ·  username" spellcheck="false" aria-label="Instagram profile link">
+  <div class="tryout" id="out" aria-live="polite"></div>
+
+  <div id="bridge" style="display:none;margin-top:14px">
+    <div id="bridge-status" class="bridgestat"></div>
+    <div id="pair-row" style="display:none;margin-top:8px">
+      <input id="pairtoken" placeholder="pairing token — printed by `iggrab web` in your terminal" spellcheck="false" style="width:70%">
+      <button id="pairbtn" class="trybtn">Pair</button>
     </div>
-    <p style="margin-top:10px;font-size:.85rem;color:var(--muted)">
-      This checks the link with the exact same rules the iggrab engine uses — entirely in your
-      browser. To actually download, run iggrab locally (below).
-    </p>
+    <div id="drive" style="display:none;margin-top:10px">
+      <button id="go" class="trybtn trybtn-go">Download everything</button>
+      <button id="openlocal" class="trybtn">Open local UI</button>
+      <div class="trylog" id="log"></div>
+      <div class="tryres" id="res"></div>
+    </div>
+  </div>
+</div>
+<p style="margin-top:10px;font-size:.85rem;color:var(--muted)">Paste your link, then press <b>Download everything</b> — the website talks to the iggrab engine running on your computer, and files land in <code>downloads/&lt;username&gt;/</code>. A website alone can never fetch Instagram data (Instagram blocks browsers), so this page needs the one-time local helper — same idea as Jupyter notebooks.</p>
   </section>
 
   <section class="card">
@@ -277,6 +312,117 @@ iggrab --posts-only <span class="p">username</span>      <span class="c"># just 
   input.addEventListener('input',render);
   render();
 })();
+
+/* ---- engine bridge: the website drives iggrab running on this PC ---- */
+(function(){
+  var ENGINE = location.protocol==='file:' ? 'http://127.0.0.1:8820' : 'http://127.0.0.1:8820';
+  var PAIRED = null;   // token string once verified
+  var timer = null;
+
+  function $(id){return document.getElementById(id);}
+  function init(){
+    var b=$('bridge');
+    if(!b) return;
+    b.style.display='block';
+    var st=$('bridge-status');
+    st.className='bridgestat dim';
+    st.textContent='checking for a running iggrab engine…';
+    probe(0);
+  }
+  function probe(attempt){
+    fetch(ENGINE+'/api/hello',{mode:'cors'}).then(function(r){return r.json();}).then(function(d){
+      if(!d || !d.ok) throw 0;
+      var st=$('bridge-status');
+      st.className='bridgestat on';
+      st.innerHTML='✔ iggrab engine found (v'+esc(String(d.version))+') on this computer.';
+      if(!PAIRED){ $('pair-row').style.display='block'; }
+      $('drive').style.display=PAIRED?'block':'none';
+    }).catch(function(){
+      var st=$('bridge-status');
+      if(attempt<3){ setTimeout(function(){probe(attempt+1);},1200); return; }
+      st.className='bridgestat off';
+      st.innerHTML='✖ No iggrab engine on this computer — downloads need the small local helper. '+
+        'Install once (<code>pip install .</code>), then run <code>iggrab web</code> and reload this page.';
+    });
+  }
+  function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+
+  function pair(){
+    var t=$('pairtoken').value.trim();
+    if(!t){ $('bridge-status').className='bridgestat off'; $('bridge-status').textContent='paste the token first'; return; }
+    fetch(ENGINE+'/api/pair?token='+encodeURIComponent(t),{mode:'cors'})
+      .then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});})
+      .then(function(v){
+        if(!v.ok){ $('bridge-status').className='bridgestat off'; $('bridge-status').textContent = v.d.error||'wrong token'; return; }
+        PAIRED=t; localStorage.setItem('iggrab_token',t);
+        $('pair-row').style.display='none'; $('drive').style.display='block';
+        $('bridge-status').className='bridgestat on'; $('bridge-status').textContent='✔ paired — the website can now download through your engine.';
+      });
+  }
+
+  function poll(){
+    fetch(ENGINE+'/api/state?token='+encodeURIComponent(PAIRED),{mode:'cors'})
+      .then(function(r){return r.json();})
+      .then(function(st){
+        var log=$('log');
+        log.style.display='block';
+        log.textContent=(st.log||[]).join('\n');
+        log.scrollTop=log.scrollHeight;
+        if(!st.running){
+          clearInterval(timer); timer=null;
+          $('go').disabled=false;
+          show(st.last);
+        }
+      }).catch(function(){ /* engine went away; probe again */ clearInterval(timer); timer=null; $('go').disabled=false; probe(0); });
+  }
+
+  function show(last){
+    var box=$('res');
+    if(!last){ box.innerHTML=''; return; }
+    if(last.error){ box.innerHTML='<div class="err">'+esc(last.error)+'</div>'; return; }
+    var rows=(last.sections||[]).map(function(s){
+      return '<tr><td>'+esc(s.name)+'</td><td class="num">'+s.files+'</td><td class="num">'+esc(s.human)+'</td></tr>';
+    }).join('');
+    box.innerHTML='<table><tr><th>section</th><th class="num">files</th><th class="num">size</th></tr>'+
+      rows+
+      '<tr><td><b>total</b></td><td class="num"><b>'+last.total_files+'</b></td><td class="num"><b>'+esc(last.human)+'</b></td></tr></table>';
+  }
+
+  function go(){
+    if(!PAIRED) return;
+    var ref=$('ref').value.trim();
+    if(!ref){ $('out').className='tryout err'; $('out').textContent='paste a link first'; return; }
+    $('go').disabled=true;
+    var log=$('log'); log.style.display='block'; log.textContent='';
+    fetch(ENGINE+'/api/download?token='+encodeURIComponent(PAIRED),{
+      method:'POST',mode:'cors',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ref:ref,skip:[]})
+    }).then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d};});}).then(function(v){
+      if(!v.ok){ $('go').disabled=false; $('res').innerHTML='<div class="err">'+esc(v.d.error||'request failed')+'</div>'; return; }
+      if(timer) clearInterval(timer);
+      timer=setInterval(poll,800);
+    }).catch(function(){ $('go').disabled=false; $('res').innerHTML='<div class="err">cannot reach the engine — is iggrab web still running?</div>'; });
+  }
+
+  document.addEventListener('DOMContentLoaded',function(){
+    init();
+  });
+  if(document.readyState==='interactive'||document.readyState==='complete'){
+    // script is at the end of <body>: DOMContentLoaded may already have fired
+    init();
+  }
+  $('pairbtn').addEventListener('click',pair);
+  $('go').addEventListener('click',go);
+  $('openlocal').addEventListener('click',function(){ window.open(ENGINE+'/?token='+encodeURIComponent(PAIRED||''),'_blank'); });
+  // remembered token? verify silently
+  var t=localStorage.getItem('iggrab_token');
+  if(t){ fetch(ENGINE+'/api/pair?token='+encodeURIComponent(t),{mode:'cors'})
+    .then(function(r){ if(r.ok){ PAIRED=t; $('pair-row').style.display='none'; $('drive').style.display='block';
+      $('bridge-status').className='bridgestat on'; $('bridge-status').textContent='✔ paired (remembered) — downloads go through your engine.'; } })
+    .catch(function(){}); }
+})();
+
 </script>
 </body>
 </html>
