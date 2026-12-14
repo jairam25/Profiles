@@ -959,3 +959,6 @@ def api_proxy():
         mimetype=content_type,
         headers={"Cache-Control": "no-store"},
     )
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=5000, debug=False)
