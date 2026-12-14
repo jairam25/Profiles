@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iggrab web — paste a link, download the whole profile</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a22; --panel2:#1d232e; --line:#2a3242;
+    --text:#e8ecf3; --muted:#8b94a7; --accent:#e1306c; --accent2:#833ab4;
+    --ok:#3ecf8e; --err:#ff6b6b; --radius:16px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+    background:var(--bg); color:var(--text); line-height:1.6;
+  }
+  .wrap{max-width:960px;margin:0 auto;padding:clamp(16px,4vw,40px)}
+  h1{font-size:clamp(1.4rem,3.5vw,2rem);margin-bottom:4px}
+  h1 b{background:linear-gradient(90deg,var(--accent),var(--accent2));
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .sub{color:var(--muted);margin-bottom:24px}
+  .card{
+    background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:clamp(16px,3vw,24px);margin-bottom:20px;
+  }
+  .card h2{font-size:1.05rem;margin-bottom:12px}
+  .card h2 small{color:var(--muted);font-weight:400;margin-left:8px}
+  input[type=text],input[type=password]{
+    width:100%;padding:12px 14px;border-radius:10px;border:1px solid var(--line);
+    background:var(--panel2);color:var(--text);font-size:1rem;margin-bottom:10px;
+  }
+  input:focus{outline:2px solid var(--accent)}
+  .btn{
+    display:inline-block;border:0;border-radius:10px;padding:11px 20px;
+    font-size:1rem;font-weight:600;cursor:pointer;color:#fff;
+    background:linear-gradient(90deg,var(--accent),var(--accent2));
+  }
+  .btn.ghost{background:var(--panel2);border:1px solid var(--line)}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+  .chip{
+    border:1px solid var(--line);border-radius:999px;padding:5px 12px;
+    font-size:.85rem;color:var(--muted);cursor:pointer;user-select:none;
+  }
+  .chip.on{color:var(--text);border-color:var(--accent);background:rgba(225,48,108,.12)}
+  .log{
+    background:#0a0c10;border:1px solid var(--line);border-radius:10px;
+    padding:12px;height:220px;overflow-y:auto;font-family:ui-monospace,Consolas,monospace;
+    font-size:.8rem;color:#a9b4c8;white-space:pre-wrap;margin-top:12px;display:none;
+  }
+  .res{margin-top:12px;overflow-x:auto}
+  table{width:100%;border-collapse:collapse;font-size:.9rem}
+  th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left}
+  th{color:var(--muted);font-weight:600}
+  td.num,th.num{text-align:right}
+  .ok{color:var(--ok)} .err{color:var(--err)}
+  .note{color:var(--muted);font-size:.85rem;margin-top:10px}
+  .profiles{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+  .pfile{border:1px solid var(--line);border-radius:10px;padding:10px 14px;
+    background:var(--panel2);cursor:pointer}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><b>iggrab</b> web</h1>
+  <div class="sub">Same engine as the CLI, but in your browser. Runs on this machine only.</div>
+
+  <div class="card">
+    <h2>1 · Paste a profile link</h2>
+    <input type="text" id="ref" placeholder="https://www.instagram.com/username/ · @username · username"
+           autofocus>
+    <div class="chips" id="chips"></div>
+    <button class="btn" id="go">Download everything</button>
+    <div class="note" id="refnote"></div>
+    <div class="log" id="log"></div>
+    <div class="res" id="res"></div>
+  </div>
+
+  <div class="card">
+    <h2>2 · Instagram login <small>— needed for stories/highlights/private</small></h2>
+    <input type="text" id="lu" placeholder="your Instagram username" autocomplete="username">
+    <input type="password" id="lp" placeholder="password" autocomplete="current-password">
+    <input type="text" id="lc" placeholder="2FA code — only if asked" style="display:none">
+    <button class="btn ghost" id="loginbtn">Log in</button>
+    <button class="btn ghost" id="logoutbtn">Log out</button>
+    <div class="note" id="lstatus">not logged in</div>
+  </div>
+
+  <div class="card">
+    <h2>3 · Downloaded profiles <small>— on this machine</small></h2>
+    <div class="profiles" id="profiles"></div>
+    <div class="note">Files are under the output dir (default ./downloads/&lt;username&gt;/). One download at a time — Instagram rate limits.</div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const SECTIONS = ["profile_pic","metadata","posts","reels","stories","highlights","tagged"];
+let skip = new Set();
+
+// ---- section chips
+const chips = $("chips");
+SECTIONS.forEach(s => {
+  const el = document.createElement("div");
+  el.className = "chip on";
+  el.textContent = s;
+  el.onclick = () => {
+    el.classList.toggle("on");
+    if (el.classList.contains("on")) skip.delete(s); else skip.add(s);
+  };
+  chips.appendChild(el);
+});
+
+// ---- live link validation (same rules as the engine, in the browser)
+const REF_OK = /^[A-Za-z0-9._]{1,30}$/;
+function validate(v) {
+  v = v.trim();
+  if (!v) return {ok:false, msg:""};
+  if (v.startsWith("@")) v = v.slice(1);
+  if (v.includes("instagram.com")) {
+    try {
+      const u = new URL(v.includes("://") ? v : "https://" + v);
+      const seg = u.pathname.split("/").filter(Boolean);
+      if (!seg.length) return {ok:false, msg:"no username in that link"};
+      if (["p","reel","tv"].includes(seg[0]))
+        return {ok:false, msg:"that's a single post — open the profile page instead"};
+      if (seg.length > 1 && !["reels","channels","tagged","saved","collections"].includes(seg[1]))
+        return {ok:false, msg:"unrecognized path"};
+      v = seg[0];
+    } catch { return {ok:false, msg:"not a valid URL"}; }
+  }
+  if (!REF_OK.test(v)) return {ok:false, msg:"doesn't look like a username"};
+  return {ok:true, msg:"profile: " + v};
+}
+$("ref").addEventListener("input", e => {
+  const r = validate(e.target.value);
+  $("refnote").textContent = r.msg;
+  $("refnote").className = "note " + (r.ok ? "ok" : (r.msg ? "err" : ""));
+});
+
+// ---- login state
+async function refreshWhoami() {
+  try {
+    const r = await fetch("/api/whoami");
+    const d = await r.json();
+    $("lstatus").textContent = d.username
+      ? "logged in as " + d.username
+      : "not logged in";
+  } catch {}
+}
+refreshWhoami();
+
+$("loginbtn").onclick = async () => {
+  const body = {username: $("lu").value.trim(), password: $("lp").value,
+                code: $("lc").style.display !== "none" ? $("lc").value : ""};
+  if (!body.username || !body.password) { $("lstatus").textContent = "fill username + password"; return; }
+  const r = await fetch("/api/login", {method:"POST",
+    headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  const d = await r.json();
+  if (r.status === 401 && d.error === "2fa_required") {
+    $("lc").style.display = "";
+    $("lstatus").textContent = "enter your 2FA code, then press Log in again";
+    return;
+  }
+  $("lstatus").textContent = r.ok ? "logged in as " + d.username
+                                  : "login failed: " + (d.error || r.status);
+  if (r.ok) { $("lp").value = ""; $("lc").style.display = "none"; }
+  refreshWhoami();
+};
+$("logoutbtn").onclick = async () => {
+  await fetch("/api/logout", {method:"POST"});
+  $("lstatus").textContent = "logged out";
+  refreshWhoami();
+};
+
+// ---- download + live log
+$("go").onclick = async () => {
+  const ref = $("ref").value.trim();
+  const v = validate(ref);
+  if (!v.ok) { $("refnote").textContent = v.msg || "paste a link first"; return; }
+  const log = $("log");
+  log.style.display = "block";
+  log.textContent = "";
+  $("go").disabled = true;
+  const body = {ref, skip: [...skip]};
+  const r = await fetch("/api/download", {method:"POST",
+    headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  const d = await r.json();
+  if (!r.ok) {
+    log.textContent += "\n" + (d.error || "request failed");
+    $("go").disabled = false;
+    return;
+  }
+  // poll state while running
+  const timer = setInterval(async () => {
+    const st = await (await fetch("/api/state")).json();
+    log.textContent = st.log.join("\n");
+    log.scrollTop = log.scrollHeight;
+    if (!st.running) {
+      clearInterval(timer);
+      $("go").disabled = false;
+      showResult(st.last);
+      loadProfiles();
+    }
+  }, 700);
+};
+
+function showResult(last) {
+  const box = $("res");
+  if (!last) { box.innerHTML = ""; return; }
+  if (last.error) {
+    box.innerHTML = `<div class="note err">${last.error}</div>`;
+    return;
+  }
+  let rows = last.sections.map(s =>
+    `<tr><td>${s.name}</td><td class="num">${s.files}</td><td class="num">${s.human}</td></tr>`).join("");
+  box.innerHTML = `<table><tr><th>section</th><th class="num">files</th><th class="num">size</th></tr>` +
+    rows +
+    `<tr><td><b>total</b></td><td class="num"><b>${last.total_files}</b></td><td class="num"><b>${last.human}</b></td></tr></table>`;
+}
+
+// ---- downloaded profiles
+async function loadProfiles() {
+  try {
+    const d = await (await fetch("/api/tree")).json();
+    const box = $("profiles");
+    box.innerHTML = "";
+    Object.entries(d.profiles || {}).forEach(([name, info]) => {
+      const el = document.createElement("div");
+      el.className = "pfile";
+      el.innerHTML = `<b>${name}</b><br><small>${info.files} files</small>`;
+      box.appendChild(el);
+    });
+  } catch {}
+}
+loadProfiles();
+</script>
+</body>
+</html>
