@@ -286,11 +286,6 @@ async function runDownload(resumeState) {
     setStatus("Enter an Instagram profile link or username first.");
     return;
   }
-  if (!sessionid && !HAS_ENV_COOKIE) {
-    setStatus("Paste your Instagram sessionid cookie first — Instagram blocks anonymous Vercel requests.");
-    log("Missing sessionid cookie. Copy it from Chrome DevTools on instagram.com and paste it into the box above.");
-    return;
-  }
 
   el("profileInput").value = profileInput;
   paused = false;
